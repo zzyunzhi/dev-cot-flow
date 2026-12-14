@@ -2,11 +2,38 @@
 
 **Should a solver choose which variable to fill next, or keep revising its guesses?**
 
-Each solver gets one network call per unknown. We train a separate Transformer for each task and policy, rewarding only valid final answers.
+Each solver gets one network call per unknown. We train a separate model for each task and policy.
 
-- **Fixed-order autoregression (AR)** commits to one value per call, in input order.
-- **Learned-order AR** chooses the next blank, then commits to its value.
-- **Parallel refinement** starts with a random answer and can revise every unknown on each call.
+## Architecture and objective
+
+### One network call
+
+The [Transformer](search-tasks/net.py) embeds each variable’s value or blank, its role and the call time in 32 dimensions. Both layers use four full-attention heads with learned biases for relations such as graph edges.
+
+Call times are sorted uniform draws from $[0,1]$. Each call produces **one action**.
+
+- **Fixed-order autoregression (AR)** samples from the softmax over values for the next blank in input order.
+- **Learned-order AR** adds a linear head to score blanks. It samples a blank, then its value. Both AR policies commit to each choice.
+- **Parallel refinement** starts from a random answer. It samples all unknowns independently given the current assignment, then applies the updates together.
+
+### Training objective
+
+The reward is 1 for a valid final answer and 0 otherwise.
+Group relative policy optimization (GRPO) compares eight attempts per problem.
+
+Each call inherits its attempt’s advantage $A$. Compute it by subtracting the group mean reward from the attempt’s reward and dividing by the group standard deviation. If all rewards agree, $A=0$.
+
+The [policy update](search-tasks/fit.py) maximizes the mean of the following expression over calls.
+
+$$
+\min(rA,\,\bar r A) + 0.06\,H
+$$
+
+- $r$ is the probability of the full action under the current policy divided by its probability under the policy that generated it, given the same input.
+- $\bar r$ is $r$ clipped to $[0.8,1.2]$.
+- $H$ is the entropy in nats of the AR value distribution at the chosen blank. For refinement, $H=0$.
+
+The [actor–critic variant](search-behavior/credit.py) estimates $A$ per call using a learned predictor of final success. The predictor is used only during training.
 
 ## How often does one attempt succeed?
 
