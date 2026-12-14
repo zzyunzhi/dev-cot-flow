@@ -26,7 +26,7 @@ Each call inherits its attempt’s advantage $A$. Compute it by subtracting the 
 The [policy update](search-tasks/fit.py) maximizes the mean of the following expression over calls.
 
 $$
-\min(rA,\,\bar r A) + 0.06\,H
+\min(rA, \bar{r}A) + 0.06 H
 $$
 
 - $r$ is the probability of the full action under the current policy divided by its probability under the policy that generated it, given the same input.
