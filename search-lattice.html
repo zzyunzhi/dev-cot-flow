@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Autoregressive CoT and Parallel-refined CoT</title>
+<style>
+  :root { --quiet:#47566b; }
+  body {
+    margin:1em auto;
+    padding:0 1em;
+    color:#161e2e;
+    font-size:.9375rem;
+    line-height:1.44;
+    container-type:inline-size;
+  }
+  button:focus-visible { outline:2px solid #b0540a; outline-offset:3px; }
+  #search-moves { position:relative; max-width:620px; margin:1.4em auto; text-align:center; }
+  #search-moves canvas { display:none; width:100%; height:auto; margin:.2em 0 .45em; }
+  #search-moves .pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:center; }
+  #search-moves .vector { display:grid; grid-template-columns:repeat(3,1fr); width:min(8em,78%); margin:auto; position:relative; }
+  #search-moves .vector::before, #search-moves .vector::after {
+    content:""; position:absolute; inset-block:0; width:.28em; border:1px solid; opacity:.6;
+  }
+  #search-moves .vector::before { left:0; border-right:none; }
+  #search-moves .vector::after { right:0; border-left:none; }
+  #search-moves .vector .fresh { font-weight:bold; text-decoration:underline; text-underline-offset:.15em; }
+  #search-moves .moves-action { margin-top:.5em; color:var(--quiet); }
+  #search-moves button { display:none; position:absolute; inset:0; width:100%; height:100%; padding:0; border:none; background:none; cursor:pointer; }
+  #search-moves.playing canvas { display:block; }
+  @media screen {
+    #search-moves.playing button { display:block; }
+  }
+  @container (max-width:350px) {
+    #search-moves .moves-action { min-height:2.88em; }
+  }
+</style>
+</head>
+<body>
+<figure id="search-moves" aria-describedby="search-moves-description">
+  <div class="pair"><span>Autoregressive CoT</span><span>Parallel-refined CoT</span></div>
+  <canvas width="1860" height="588" aria-hidden="true"></canvas>
+  <noscript>Enable JavaScript to play the animation.</noscript>
+  <div class="pair" aria-hidden="true">
+    <div class="vector"><span>1</span><span>0</span><span>1</span></div>
+    <div class="vector"><span>1</span><span>0</span><span>1</span></div>
+  </div>
+  <div class="pair moves-action" aria-hidden="true"><span>Solution found</span><span>Solution found</span></div>
+  <button type="button" aria-label="Play search animation" aria-describedby="search-moves-description"></button>
+  <figcaption id="search-moves-description" hidden>Each axis represents one entry. A question mark indicates an unassigned entry. The first search tries 1 for the second entry, backtracks and chooses 0. The second revises several entries of one complete guess at once. Both reach 1, 0, 1. Backtracking illustrates a possible scratchpad operation. The AR policies in the experiments commit each entry.</figcaption>
+</figure>
+<script>
+(() => {
+  'use strict';
+
+  // Each axis has three positions: 0, unknown, 1. Both panels use the same projection.
+  const ar = ['???', '1??', '11?', '1??', '10?', '101'];
+  const parallel = ['010', '100', '111', '001', '110', '101'];
+  const actions = [
+    ['Start with blanks', 'Write entry 1', 'Try 1 for entry 2', 'Backtrack one step', 'Try 0 for entry 2', 'Write entry 3'],
+    ['Start with a guess', 'Change entries 1 and 2', 'Change entries 2 and 3', 'Change entries 1 and 2', 'Change all three entries', 'Change entries 2 and 3']
+  ];
+  const duration = 12.8, initial = 1.18, interval = 2.04, travel = 1.14;
+  const start = i => initial + (i - 1) * interval;
+  const clamp = x => Math.max(0, Math.min(1, x));
+  function smooth(x) { x = clamp(x); return x * x * (3 - 2 * x); }
+  const mix = (a, b, t) => [a[0] + (b[0]-a[0])*t, a[1] + (b[1]-a[1])*t];
+  const blue = '#426288', green = '#40776c', gray = '#5c646e', light = '#acb4bf';
+  const point = (p, dx, dy) => [p[0] + dx, p[1] + dy];
+
+  const states = [];
+  for (const i of '0?1') for (const j of '0?1') for (const k of '0?1') states.push(i+j+k);
+  const edges = [];
+  for (const s of states) {
+    for (let d = 0; d < 3; ++d) {
+      if (s[d] === '1') continue;
+      const to = s.slice(0,d) + (s[d] === '0' ? '?' : '1') + s.slice(d+1);
+      edges.push([s, to]);
+    }
+  }
+  function project(t) {
+    const theta = (28 + 11 * smooth(t/duration)) * Math.PI/180;
+    const phi = (20 + 4 * Math.sin(Math.PI*t/duration - 0.1)) * Math.PI/180;
+    const p = {};
+    for (const s of states) {
+      const [x,y,z] = Array.from(s, v => '0?1'.indexOf(v)-1);
+      const h = x * Math.sin(theta) + y * Math.cos(theta);
+      p[s] = [57 * (x*Math.cos(theta) - y*Math.sin(theta)),
+              57 * (h*Math.sin(phi) - z*Math.cos(phi)),
+              h*Math.cos(phi) + z*Math.sin(phi)];
+    }
+    return p;
+  }
+
+  function line(c, a, b, color, width, opacity = 1, dash = []) {
+    c.beginPath();
+    c.moveTo(a[0],a[1]); c.lineTo(b[0],b[1]);
+    c.strokeStyle = color; c.lineWidth = width; c.globalAlpha = opacity;
+    c.setLineDash(dash); c.stroke(); c.setLineDash([]); c.globalAlpha = 1;
+  }
+  function dot(c, p, r, color, alpha = 1, ring = 0) {
+    c.beginPath(); c.arc(p[0],p[1],r,0,Math.PI*2);
+    c.globalAlpha = alpha;
+    if (ring) { c.lineWidth = ring; c.strokeStyle = color; c.stroke(); }
+    else { c.fillStyle = color; c.fill(); }
+    c.globalAlpha = 1;
+  }
+  function arrow(c, a, b, color) {
+    const angle = Math.atan2(b[1]-a[1], b[0]-a[0]);
+    for (const side of [-0.5,0.5]) {
+      const t = angle+side;
+      line(c, point(b,-4.1*Math.cos(t),-4.1*Math.sin(t)), b, color, 0.85);
+    }
+  }
+  function cursor(c, p, color) {
+    dot(c,p,5.3,color,1,0.65);
+    dot(c,p,3.15,color);
+  }
+  function lattice(c, p) {
+    for (const [from,to] of edges) {
+      const a = p[from], b = p[to], depth = (a[2]+b[2])/2;
+      line(c,a,b,light,0.78,0.35 + 0.12*depth, depth < -0.65 ? [1.1,1.6] : []);
+    }
+    for (const s of states) {
+      dot(c,p[s],s.includes('?') ? 1.25 : 1.9,gray,0.36 + p[s][2]*0.12);
+    }
+    dot(c,p['101'],7,gray,0.58,1);
+  }
+
+  // Stroke weight distinguishes the current move from earlier moves.
+  const width = { active: 1.25, past: 0.85 };
+  function drawAR(c, p, step, f, age) {
+    // The fixed-order prefix tree is a subset of the lattice edges.
+    for (const prefix of ['', '0','1', '00','01','10','11']) {
+      for (const bit of ['0','1']) {
+        line(c,p[prefix.padEnd(3,'?')],p[(prefix+bit).padEnd(3,'?')],gray,0.9,0.30,[1.8,2.4]);
+      }
+    }
+    function write(i) {
+      if (step < i) return;
+      const a = p[ar[i-1]], b = p[ar[i]], progress = step > i ? 1 : f;
+      line(c,a,mix(a,b,progress),blue,step === i ? width.active : width.past);
+      if (progress > 0.61) arrow(c,a,mix(a,b,0.52),blue);
+      dot(c,a,1.85,blue);
+    }
+    write(1);
+    const dead = step > 2 || (step === 2 && age >= 1.24);
+    if (step === 2 && !dead) write(2);
+    if (dead) {
+      const a = p['11?'], b = p['1??'];
+      const undo = step === 2 ? 0 : step === 3 ? f : 1;
+      line(c,a,b,gray,width.past,1,[2.3,2.6]);
+      if (undo < 1) line(c,mix(a,b,undo),b,gray,width.active);
+      if (undo > 0.5) arrow(c,a,mix(a,b,0.44),gray);
+      for (const k of [-1,1]) line(c,point(a,-3,-3*k),point(a,3,3*k),gray,1.05);
+    }
+    write(4);
+    write(5);
+    if (step === 2 && dead) dot(c,p['11?'],6.4,gray,1,0.65);
+    else {
+      const head = step ? mix(p[ar[step-1]],p[ar[step]],f) : p['???'];
+      cursor(c,head,step === 3 && f < 0.99 ? gray : blue);
+    }
+  }
+
+  // The strands depict one joint update. Only the endpoints are discrete states.
+  function drawParallel(c, p, step, f) {
+    let head = p[parallel[0]];
+    for (let i = 1; i <= step; i++) {
+      const a = p[parallel[i-1]], b = p[parallel[i]];
+      const dx = b[0]-a[0], dy = b[1]-a[1], len = Math.hypot(dx,dy);
+      const bend = [0,17,15,-14,17,15][i], extent = i === step ? f : 1;
+      function curve(t, j = 0) {
+        const deviation = Math.sin(Math.PI*t) * (bend + j*(1.1+0.55*Math.sin(t*5+j+i)));
+        return point(mix(a,b,t), -dy*deviation/len, dx*deviation/len);
+      }
+      // A few fine strands fan out in flight and meet at the next state.
+      if (extent > 0 && extent < 1) {
+        const spread = Math.sin(Math.PI*extent);
+        for (const j of [-9,-4,4,9]) {
+          const end = extent + spread * 0.12 * Math.sin(j*3.4+i);
+          c.beginPath(); c.moveTo(a[0],a[1]);
+          for (let k=1; k<=24; k++) c.lineTo(...curve(end*k/24,j*spread));
+          c.strokeStyle = '#a3bdb6'; c.lineWidth = 0.52; c.stroke();
+          dot(c,curve(end,j*spread),0.85,green);
+        }
+      }
+      c.beginPath(); c.moveTo(a[0],a[1]);
+      for (let k=1; k<=36; k++) c.lineTo(...curve(extent*k/36));
+      c.lineWidth = i === step ? width.active : width.past;
+      c.strokeStyle = green; c.stroke();
+      if (extent > 0.63) arrow(c,curve(0.50),curve(0.56),green);
+      dot(c,a,1.85,green);
+      head = curve(extent);
+    }
+    cursor(c,head,green);
+  }
+  function draw(c, t) {
+    const p = project(t);
+    const step = t < initial ? 0 : Math.min(5,1+Math.floor((t-initial)/interval));
+    const age = step ? t-start(step) : 0;
+    const f = smooth(age/travel);
+    c.clearRect(0,0,620,196);
+    c.lineJoin = c.lineCap = 'round';
+    for (const right of [false,true]) {
+      c.save(); c.translate(right ? 465 : 155,98);
+      lattice(c,p);
+      if (right) drawParallel(c,p,step,f);
+      else drawAR(c,p,step,f,age);
+      c.restore();
+    }
+    return [ar, parallel].map((trace,side) => {
+      const current = trace[step], prev = trace[Math.max(0,step-1)];
+      const value = f < 0.83 ? prev : current;
+      const action = step === 5 && age > 1.42 ? 'Solution found'
+        : side === 0 && step === 2 && age >= 1.24 ? 'Dead end' : actions[side][step];
+      const changed = Array.from(current,(bit,k) => bit !== prev[k] && age < 1.77);
+      return {value,changed,action};
+    });
+  }
+
+  const box = document.getElementById('search-moves');
+  const canvas = box.querySelector('canvas');
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.scale(3,3);
+  const button = box.querySelector('button');
+  const vectors = Array.from(box.querySelectorAll('.vector'),row => row.querySelectorAll('span'));
+  const actionsShown = box.querySelectorAll('.moves-action span');
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  let playing = !reduced.matches, visible = false, printing = false;
+  let time = playing ? 0 : duration, last, frame;
+  function render() {
+    const rows = draw(ctx,time);
+    rows.forEach(({value,changed,action},side) => {
+      if (actionsShown[side].textContent !== action) actionsShown[side].textContent = action;
+      vectors[side].forEach((slot,i) => {
+        if (slot.textContent !== value[i]) slot.textContent = value[i];
+        slot.classList.toggle('fresh',changed[i]);
+      });
+    });
+  }
+  function tick(stamp) {
+    if (last === undefined || stamp-last >= 1000/31) {
+      if (last !== undefined) time = (time+Math.min(0.1,(stamp-last)/1000))%duration;
+      last = stamp;
+      render();
+    }
+    frame = requestAnimationFrame(tick);
+  }
+  function update() {
+    cancelAnimationFrame(frame);
+    last = undefined;
+    button.setAttribute('aria-label',playing ? 'Pause search animation' : 'Play search animation');
+    if (visible && playing && !printing && !document.hidden) frame = requestAnimationFrame(tick);
+  }
+  button.addEventListener('click', () => {
+    playing = !playing;
+    if (playing && time >= duration) time = 0;
+    update();
+  });
+  document.addEventListener('visibilitychange',update);
+  reduced.addEventListener('change', () => {
+    playing = !reduced.matches;
+    time = playing ? 0 : duration;
+    render(); update();
+  });
+  let resumeAt;
+  window.addEventListener('beforeprint', () => {
+    if (printing) return;
+    printing = true; resumeAt = time; time = duration;
+    update(); render();
+  });
+  window.addEventListener('afterprint', () => {
+    if (!printing) return;
+    printing = false; time = resumeAt;
+    render(); update();
+  });
+  new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting; update();
+  }).observe(box);
+  render();
+  box.classList.add('playing');
+  update();
+})();
+</script>
+</body>
+</html>
